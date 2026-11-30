@@ -10,7 +10,7 @@
   // 0.4.4: current clients are handled by measured geometry below instead of a guessed class
   // signature, which no test could pin down and which hit every matching ancestor at once.
   const dockStyle = document.createElement('style');
-  dockStyle.dataset.dshStatsLayout = '0.4.6';
+  dockStyle.dataset.dshStatsLayout = '0.4.7';
   dockStyle.textContent = '[data-v4-composer-dock-content].pb-4:has([data-dsh-stats]){padding-bottom:2px!important}';
   document.head.appendChild(dockStyle);
   let packet = { sessions: {}, at: 0 }, dead = false, positionFrame = null;
@@ -70,32 +70,78 @@
    * the row goes away. */
   const GUTTER_PX = 2;
   const pads = new Map();
+  const claimed = new Map();
   const shifts = new Map();
+  function hasTrailingFlow(node, stopAt) {
+    for (let cur = node; cur && cur !== stopAt; cur = cur.parentElement) {
+      if ((parseFloat(getComputedStyle(cur).marginBottom) || 0) > 1) return true;
+      for (let next = cur.nextElementSibling; next; next = next.nextElementSibling) {
+        const ns = getComputedStyle(next);
+        if (ns.display === 'none' || ns.position === 'absolute' || ns.position === 'fixed') continue;
+        if (next.getBoundingClientRect().height > 0.5) return true;
+      }
+      const parent = cur.parentElement;
+      if (parent && parent !== stopAt) {
+        const ps = getComputedStyle(parent);
+        if ((parseFloat(ps.paddingBottom) || 0) > 1 || (parseFloat(ps.borderBottomWidth) || 0) > 1) return true;
+        const after = getComputedStyle(parent, '::after');
+        if (after.content !== 'none' && after.content !== 'normal' && (parseFloat(after.height) || 0) > 0.5) return true;
+      }
+    }
+    return false;
+  }
   function gutterTargets(host, anchor) {
     const dock = host.closest('[data-v4-composer-dock]');
-    const floor = dock
+    const dockCs = dock ? getComputedStyle(dock) : null;
+    const stickyBottomDock = Boolean(dock && dockCs.position === 'sticky' && Math.abs(parseFloat(dockCs.bottom)) <= 1);
+    let floor = dock
       ? dock.getBoundingClientRect().bottom
       : anchor.getBoundingClientRect().bottom + host.offsetHeight + (parseFloat(getComputedStyle(host).marginTop) || 0);
     const targets = new Set();
     for (let el = anchor.parentElement; el; el = el.parentElement) {
       const cs = getComputedStyle(el);
-      // A scroller keeps its own bottom padding to keep content clear of the dock.
-      if (cs.overflowY === 'auto' || cs.overflowY === 'scroll') continue;
       const pad = parseFloat(cs.paddingBottom) || 0;
+      // A scroller keeps its own bottom padding to keep content clear of the dock.
+      // When a sticky-bottom dock has no trailing flow content inside its scroller,
+      // anchor outer gutter checks to the scroller's bottom so overscroll/lag doesn't unclamp it.
+      if (cs.overflowY === 'auto' || cs.overflowY === 'scroll') {
+        if (stickyBottomDock && el.contains(dock) && pad <= GUTTER_PX && !hasTrailingFlow(dock, el)) {
+          floor = el.getBoundingClientRect().bottom;
+        }
+        continue;
+      }
       if (pad <= GUTTER_PX && !pads.has(el)) continue;
       // A clamped element reads back 2px, so measure against what it reports now; if real
       // content appears under the dock the distance outgrows it and the clamp falls away.
-      if (Math.abs(el.getBoundingClientRect().bottom - floor - pad) <= 2) targets.add(el);
+      if (Math.abs(el.getBoundingClientRect().bottom - floor - pad) <= 2) {
+        targets.add(el);
+        floor = el.getBoundingClientRect().bottom;
+      }
     }
     return targets;
   }
+  function syncPads() {
+    const keep = new Map();
+    for (const [host, set] of [...claimed]) {
+      if (!host.isConnected) { claimed.delete(host); continue; }
+      const list = [...set];
+      const outer = list.at(-1);
+      for (const el of list) {
+        const want = el === outer ? GUTTER_PX : 0;
+        keep.set(el, Math.max(keep.get(el) || 0, want));
+      }
+    }
+    for (const el of [...pads.keys()]) if (!keep.has(el)) restorePad(el);
+    for (const [el, px] of keep) {
+      if (!pads.has(el)) pads.set(el, el.style.paddingBottom);
+      const val = px + 'px';
+      if (el.style.paddingBottom !== val) el.style.paddingBottom = val;
+    }
+  }
   function clampGutter(host, anchor) {
     const targets = gutterTargets(host, anchor);
-    for (const el of [...pads.keys()]) if (!targets.has(el)) restorePad(el);
-    for (const el of targets) {
-      if (!pads.has(el)) pads.set(el, el.style.paddingBottom);
-      if (el.style.paddingBottom !== GUTTER_PX + 'px') el.style.paddingBottom = GUTTER_PX + 'px';
-    }
+    claimed.set(host, targets);
+    syncPads();
     return targets;
   }
   function restorePad(el) {
@@ -104,12 +150,8 @@
     el.style.paddingBottom = original || '';
   }
   function releaseGutter(host) {
-    const others = [...roots.values()].filter(s => s.host !== host);
-    for (const el of [...pads.keys()]) {
-      if (!el.contains(host)) continue;
-      if (others.some(s => el.contains(s.host))) continue;  // Another pane still needs it.
-      restorePad(el);
-    }
+    claimed.delete(host);
+    syncPads();
     shifts.delete(host);
     host.style.transform = '';
   }
@@ -119,13 +161,33 @@
    * not. A split pane keeps its own dock, so each pane stays 2px above its own bottom edge. */
   function alignToBottom(host, targets) {
     const edge = [...targets].at(-1);
-    if (!edge) return;
-    const gap = edge.getBoundingClientRect().bottom - host.getBoundingClientRect().bottom;
+    if (!edge) {
+      if (shifts.has(host)) { shifts.delete(host); host.style.transform = ''; }
+      return;
+    }
     const applied = shifts.get(host) || 0;
-    const next = applied + Math.round(gap - GUTTER_PX);
+    const hostBottom = host.getBoundingClientRect().bottom - applied;
+    // Never shift the row below its dock or across a scroller: overflowing a sticky dock
+    // expands scrollHeight and causes an infinite scroll ratchet that detaches the row.
+    const dock = host.closest('[data-v4-composer-dock]');
+    let limit = edge.getBoundingClientRect().bottom - GUTTER_PX;
+    if (dock) limit = Math.min(limit, dock.getBoundingClientRect().bottom);
+    for (let el = host.parentElement; el && el !== edge; el = el.parentElement) {
+      const oy = getComputedStyle(el).overflowY;
+      if (oy === 'auto' || oy === 'scroll') {
+        if (!dock) limit = hostBottom;
+        break;
+      }
+    }
+    const next = Math.max(0, Math.round(limit - hostBottom));
     if (next === applied) return;
-    shifts.set(host, next);
-    host.style.transform = next ? `translateY(${next}px)` : '';
+    if (next) {
+      shifts.set(host, next);
+      host.style.transform = `translateY(${next}px)`;
+    } else {
+      shifts.delete(host);
+      host.style.transform = '';
+    }
   }
   function nativeUsage(pane) {
     const node = pane.querySelector('[data-usage-used][data-usage-max]');
@@ -144,7 +206,7 @@
   }
   function create(form, layout, anchor, pane, sid) {
     const host = document.createElement('div');
-    host.dataset.dshStats = '0.4.6';
+    host.dataset.dshStats = '0.4.7';
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${css}</style><div class="row" role="group" aria-label="会话用量统计">
       <button type="button" class="activity" aria-haspopup="dialog" aria-expanded="false">${icon('activity')}<span class="counts extra"></span><span class="muted extra">·</span><span class="speed"></span></button>
@@ -294,14 +356,14 @@
       seen.add(form);
       let s = roots.get(form);
       if (s && (s.sid !== sid || s.layout !== layout || s.anchor !== anchor || s.pane !== pane || !s.host.isConnected)) {
-        s.close();releaseGutter(s.host);s.host.remove();roots.delete(form);s = null;
+        unobserveState(s);s.close();releaseGutter(s.host);s.host.remove();roots.delete(form);s = null;
       }
-      if (!s) { s = create(form, layout, anchor, pane, sid);roots.set(form, s); }
+      if (!s) { s = create(form, layout, anchor, pane, sid);roots.set(form, s);observeState(s); }
       if (anchor.nextElementSibling !== s.host) anchor.after(s.host);
       paint(s);
       alignToBottom(s.host, clampGutter(s.host, anchor));
     }
-    for (const [form, s] of roots) if (!seen.has(form)) { s.close();releaseGutter(s.host);s.host.remove();roots.delete(form); }
+    for (const [form, s] of roots) if (!seen.has(form)) { unobserveState(s);s.close();releaseGutter(s.host);s.host.remove();roots.delete(form); }
   }
   const outside = e => { for (const s of roots.values()) if (!e.composedPath().includes(s.host)) s.close(); };
   const closeAll = () => { for (const s of roots.values()) s.close(); };
@@ -315,11 +377,15 @@
       positionFrame = null;
       if (dead) return;
       for (const s of roots.values()) {
+        s.host.toggleAttribute('data-narrow', s.anchor.getBoundingClientRect().width < 510);
         alignToBottom(s.host, clampGutter(s.host, s.anchor));
         if (!s.shadow.querySelector('.details').hidden) s.position();
       }
     });
   };
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => schedulePosition()) : null;
+  const observeState = s => { ro?.observe(s.pane); ro?.observe(s.anchor); };
+  const unobserveState = s => { ro?.unobserve(s.pane); ro?.unobserve(s.anchor); };
   document.addEventListener('pointerdown', outside, true);
   window.addEventListener('scroll', schedulePosition, true);
   window.addEventListener('resize', schedulePosition);
@@ -327,7 +393,7 @@
   window.__dshStats = {
     wanted: () => [...new Set([...roots.values()].map(s => s.sid))],
     receive: data => { packet = data;scan(); },
-    dispose: () => { dead = true;clearInterval(timer);if (positionFrame !== null) cancelAnimationFrame(positionFrame);closeAll();for (const s of roots.values()) { releaseGutter(s.host);s.host.remove(); }roots.clear();for (const el of [...pads.keys()]) restorePad(el);dockStyle.remove();document.removeEventListener('pointerdown', outside, true);window.removeEventListener('scroll', schedulePosition, true);window.removeEventListener('resize', schedulePosition); }
+    dispose: () => { dead = true;clearInterval(timer);if (positionFrame !== null) cancelAnimationFrame(positionFrame);ro?.disconnect();closeAll();for (const s of roots.values()) { releaseGutter(s.host);s.host.remove(); }roots.clear();claimed.clear();for (const el of [...pads.keys()]) restorePad(el);dockStyle.remove();document.removeEventListener('pointerdown', outside, true);window.removeEventListener('scroll', schedulePosition, true);window.removeEventListener('resize', schedulePosition); }
   };
   scan();
 })();

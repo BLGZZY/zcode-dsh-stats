@@ -111,6 +111,8 @@ Since **0.4.5**, the row is kept as long as the composer is painted on screen. Z
 
 Since **0.4.6**, decode speed resets on model or provider switches and keeps a bounded 15-request lookback within the current `(provider_id, model_id)` trailing segment to collect up to 5 timed samples — bridging brief tool-only gaps without carrying stale speeds across long untimed stretches or previous models. When at least 3 timed samples exist, isolated sub-500ms burst spikes exceeding 3× the window's median rate (from buffered delivery or late first-token timestamps) are excluded, and database rows use `(started_at, completed_at, id)` for deterministic ordering. Update the extension and fully quit/reopen ZCode to load the fix.
 
+Since **0.4.7**, bottom-gutter clamping is tracked per pane so split panes and side-chat composers never unclamp one another, sticky-bottom docks with no trailing flow content inside their scroller anchor outer gutter measurement to the scroller's bottom edge across overscroll or sticky lag, `alignToBottom` clamps shifts to non-negative values and never shifts the row past its dock edge (preventing scroll-height expansion inside scrollable timelines) while clearing stale transforms when no gutter is active, and a `ResizeObserver` on each pane and composer anchor keeps alignment and narrow-mode layout up to date on non-window resizes. Update the extension and fully quit/reopen ZCode to load the fix.
+
 ## Troubleshooting
 
 - **Python error:** check `python3 --version` (macOS) or `py -3 --version` (Windows); Python 3.11+ is required. No pip packages are needed.

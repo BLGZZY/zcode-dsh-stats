@@ -387,6 +387,127 @@ async (page) => {
   const liveContext=page.getByRole('dialog',{name:'上下文占用详情'});
   check(await liveContext.getByRole('progressbar').getAttribute('aria-valuenow')==='16' && await liveContext.locator('.headline').textContent()==='160K / 1M','stale collector does not hide independent live native context');
   passed.push('stale activity and usage hide values','native context survives stale collector');
+  // 0.4.7 regressions: multi-pane gutter ownership, sticky-bottom scroller overscroll/trailing-flow,
+  // entrance-transform non-negative alignment, and stacked padded gutters.
+  await page.evaluate(() => {
+    window.demoPacket = window.acceptanceBasePacket;
+    for (const m of document.querySelectorAll('main')) m.style.display = 'none';
+    const wrap = document.createElement('div');
+    wrap.id = 'acceptance-v4-regression';
+    wrap.style.cssText = 'position:fixed;inset:0;display:flex;background:#fff;z-index:50';
+    wrap.innerHTML = [1, 2].map(i => `
+      <section id="reg-pane-${i}" data-session-id="${i === 1 ? 'demo' : 'second'}" style="flex:1;min-width:0;display:flex;flex-direction:column;height:100%">
+        <div id="reg-col-${i}" class="pb-4" style="position:relative;display:flex;min-height:0;flex:1;flex-direction:column">
+          <div id="reg-scroll-${i}" style="min-height:0;flex:1;overflow-x:hidden;overflow-y:auto">
+            <div style="display:flex;min-height:100%;flex-direction:column">
+              <div style="flex:1;min-height:1600px">Timeline ${i}</div>
+              <div id="reg-dock-${i}" data-v4-composer-dock="true" style="position:sticky;bottom:0;display:flex;width:100%;justify-content:center">
+                <div data-v4-composer-dock-content="true" style="width:100%">
+                  <div id="reg-anim-${i}">
+                    <div class="chat-composer-input-surface" style="position:relative;width:100%">
+                      <form><div data-composer-layout="stacked" style="height:80px;border:1px solid #ccc;border-radius:16px"></div></form>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>`).join('');
+    document.body.append(wrap);
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => {
+    const c1 = document.querySelector('#reg-col-1'), c2 = document.querySelector('#reg-col-2');
+    const h1 = document.querySelector('#reg-pane-1 [data-dsh-stats]'), h2 = document.querySelector('#reg-pane-2 [data-dsh-stats]');
+    return getComputedStyle(c1).paddingBottom === '2px'
+      && getComputedStyle(c2).paddingBottom === '2px'
+      && Math.abs(c1.getBoundingClientRect().bottom - h1.getBoundingClientRect().bottom - 2) < 1
+      && Math.abs(c2.getBoundingClientRect().bottom - h2.getBoundingClientRect().bottom - 2) < 1;
+  }), 'multi-pane ZCode 4.0.0 columns both clamp to 2px and align simultaneously');
+  await page.evaluate(() => {
+    document.querySelector('#reg-pane-2').dataset.sessionId = 'draft';
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => {
+    const c1 = document.querySelector('#reg-col-1'), c2 = document.querySelector('#reg-col-2');
+    const h1 = document.querySelector('#reg-pane-1 [data-dsh-stats]');
+    return getComputedStyle(c1).paddingBottom === '2px'
+      && getComputedStyle(c2).paddingBottom === '16px'
+      && !document.querySelector('#reg-pane-2 [data-dsh-stats]')
+      && Math.abs(c1.getBoundingClientRect().bottom - h1.getBoundingClientRect().bottom - 2) < 1;
+  }), 'drafting one pane restores only its own 16px gutter while keeping the other pane clamped');
+  await page.evaluate(async () => {
+    const scr = document.querySelector('#reg-scroll-1');
+    const dock = document.querySelector('#reg-dock-1');
+    scr.scrollTop = scr.scrollHeight;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.acceptanceBaseScrollHeight = scr.scrollHeight;
+    dock.style.transform = 'translateY(-20px)';
+    window.__dshStats.receive(window.demoPacket());
+    dock.style.transform = '';
+    for (let i = 0; i < 4; i++) {
+      scr.scrollTop = scr.scrollHeight;
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
+  });
+  check(await page.evaluate(() => {
+    const col = document.querySelector('#reg-col-1');
+    const scr = document.querySelector('#reg-scroll-1');
+    const host = document.querySelector('#reg-pane-1 [data-dsh-stats]');
+    const card = document.querySelector('#reg-pane-1 .chat-composer-input-surface');
+    return getComputedStyle(col).paddingBottom === '2px'
+      && host.style.transform === ''
+      && scr.scrollHeight === window.acceptanceBaseScrollHeight
+      && Math.abs(host.getBoundingClientRect().top - card.getBoundingClientRect().bottom - 3) < 1
+      && Math.abs(col.getBoundingClientRect().bottom - host.getBoundingClientRect().bottom - 2) < 1;
+  }), 'sticky-bottom scroller overscroll keeps outer 2px gutter clamped without expanding scrollHeight');
+  await page.evaluate(() => {
+    const dock = document.querySelector('#reg-dock-1');
+    dock.style.transform = '';
+    const footer = document.createElement('div');
+    footer.id = 'reg-trailing-footer';
+    footer.style.height = '20px';
+    dock.after(footer);
+    const scr = document.querySelector('#reg-scroll-1');
+    scr.scrollTop = scr.scrollHeight;
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => getComputedStyle(document.querySelector('#reg-col-1')).paddingBottom === '16px'),
+    'real trailing flow content below sticky dock restores native 16px gutter');
+  await page.evaluate(() => {
+    document.querySelector('#reg-trailing-footer').remove();
+    document.querySelector('#reg-anim-1').style.transform = 'translate3d(0, 32px, 0) scale(0.96)';
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => document.querySelector('#reg-pane-1 [data-dsh-stats]').style.transform === ''),
+    'entrance transition never applies negative translateY over composer card');
+  await page.evaluate(() => {
+    document.querySelector('#reg-anim-1').style.transform = '';
+    const inner = document.createElement('div');
+    inner.id = 'reg-stacked-inner';
+    inner.style.cssText = 'display:flex;min-height:0;flex:1;flex-direction:column;padding-bottom:8px';
+    const col = document.querySelector('#reg-col-1');
+    const scr = document.querySelector('#reg-scroll-1');
+    col.insertBefore(inner, scr);
+    inner.append(scr);
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => {
+    const col = document.querySelector('#reg-col-1'), inner = document.querySelector('#reg-stacked-inner');
+    const host = document.querySelector('#reg-pane-1 [data-dsh-stats]');
+    return getComputedStyle(inner).paddingBottom === '0px'
+      && getComputedStyle(col).paddingBottom === '2px'
+      && host.style.transform === ''
+      && Math.abs(col.getBoundingClientRect().bottom - host.getBoundingClientRect().bottom - 2) < 1;
+  }), 'stacked padded gutters collapse inner to 0px and outer to 2px with zero transform');
+  await page.evaluate(() => {
+    delete window.acceptanceBaseScrollHeight;
+    document.querySelector('#acceptance-v4-regression').remove();
+    for (const m of document.querySelectorAll('main')) m.style.display = '';
+    window.__dshStats.receive(window.demoPacket());
+  });
+  passed.push('multi-pane ZCode 4.0.0 gutter ownership','sticky-bottom scroller overscroll & trailing guard','non-negative alignment & stacked gutters');
   await page.evaluate(()=>window.__dshStats.dispose());
   check(await page.locator('[data-dsh-stats]').count()===0,'dispose cleans all hosts');
   check(await page.evaluate(()=>!document.querySelector('[data-dsh-stats-layout]') && [...document.querySelectorAll('[data-v4-composer-dock-content]')].every(d=>getComputedStyle(d).paddingBottom==='16px')), 'dispose restores native dock styles');
