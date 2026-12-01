@@ -10,7 +10,7 @@
   // 0.4.4: current clients are handled by measured geometry below instead of a guessed class
   // signature, which no test could pin down and which hit every matching ancestor at once.
   const dockStyle = document.createElement('style');
-  dockStyle.dataset.dshStatsLayout = '0.4.7';
+  dockStyle.dataset.dshStatsLayout = '0.4.8';
   dockStyle.textContent = '[data-v4-composer-dock-content].pb-4:has([data-dsh-stats]){padding-bottom:2px!important}';
   document.head.appendChild(dockStyle);
   let packet = { sessions: {}, at: 0 }, dead = false, positionFrame = null;
@@ -90,22 +90,20 @@
     }
     return false;
   }
-  function gutterTargets(host, anchor) {
+  function gutterTargets(host, anchor, pane) {
     const dock = host.closest('[data-v4-composer-dock]');
     const dockCs = dock ? getComputedStyle(dock) : null;
     const stickyBottomDock = Boolean(dock && dockCs.position === 'sticky' && Math.abs(parseFloat(dockCs.bottom)) <= 1);
-    let floor = dock
-      ? dock.getBoundingClientRect().bottom
-      : anchor.getBoundingClientRect().bottom + host.offsetHeight + (parseFloat(getComputedStyle(host).marginTop) || 0);
+    let floor = host.getBoundingClientRect().bottom - (shifts.get(host) || 0);
     const targets = new Set();
-    for (let el = anchor.parentElement; el; el = el.parentElement) {
+    for (let el = anchor.parentElement; el && (!pane || pane.contains(el)); el = el.parentElement) {
       const cs = getComputedStyle(el);
       const pad = parseFloat(cs.paddingBottom) || 0;
       // A scroller keeps its own bottom padding to keep content clear of the dock.
       // When a sticky-bottom dock has no trailing flow content inside its scroller,
       // anchor outer gutter checks to the scroller's bottom so overscroll/lag doesn't unclamp it.
       if (cs.overflowY === 'auto' || cs.overflowY === 'scroll') {
-        if (stickyBottomDock && el.contains(dock) && pad <= GUTTER_PX && !hasTrailingFlow(dock, el)) {
+        if (stickyBottomDock && el.contains(dock) && pad <= GUTTER_PX && !hasTrailingFlow(dock, el) && dock.getBoundingClientRect().bottom - floor <= 2) {
           floor = el.getBoundingClientRect().bottom;
         }
         continue;
@@ -138,8 +136,8 @@
       if (el.style.paddingBottom !== val) el.style.paddingBottom = val;
     }
   }
-  function clampGutter(host, anchor) {
-    const targets = gutterTargets(host, anchor);
+  function clampGutter(host, anchor, pane) {
+    const targets = gutterTargets(host, anchor, pane);
     claimed.set(host, targets);
     syncPads();
     return targets;
@@ -179,7 +177,8 @@
         break;
       }
     }
-    const next = Math.max(0, Math.round(limit - hostBottom));
+    const raw = Math.round(limit - hostBottom);
+    const next = raw > 0 && raw <= GUTTER_PX ? raw : 0;
     if (next === applied) return;
     if (next) {
       shifts.set(host, next);
@@ -206,7 +205,7 @@
   }
   function create(form, layout, anchor, pane, sid) {
     const host = document.createElement('div');
-    host.dataset.dshStats = '0.4.7';
+    host.dataset.dshStats = '0.4.8';
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${css}</style><div class="row" role="group" aria-label="会话用量统计">
       <button type="button" class="activity" aria-haspopup="dialog" aria-expanded="false">${icon('activity')}<span class="counts extra"></span><span class="muted extra">·</span><span class="speed"></span></button>
@@ -361,7 +360,7 @@
       if (!s) { s = create(form, layout, anchor, pane, sid);roots.set(form, s);observeState(s); }
       if (anchor.nextElementSibling !== s.host) anchor.after(s.host);
       paint(s);
-      alignToBottom(s.host, clampGutter(s.host, anchor));
+      alignToBottom(s.host, clampGutter(s.host, anchor, pane));
     }
     for (const [form, s] of roots) if (!seen.has(form)) { unobserveState(s);s.close();releaseGutter(s.host);s.host.remove();roots.delete(form); }
   }
@@ -378,7 +377,7 @@
       if (dead) return;
       for (const s of roots.values()) {
         s.host.toggleAttribute('data-narrow', s.anchor.getBoundingClientRect().width < 510);
-        alignToBottom(s.host, clampGutter(s.host, s.anchor));
+        alignToBottom(s.host, clampGutter(s.host, s.anchor, s.pane));
         if (!s.shadow.querySelector('.details').hidden) s.position();
       }
     });

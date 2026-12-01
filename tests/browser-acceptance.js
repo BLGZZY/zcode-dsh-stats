@@ -60,21 +60,24 @@ async (page) => {
     decoy.style.paddingBottom='10px';
     const hint=document.createElement('div');
     hint.style.height='6px';
-    dockContent.parentElement.insertBefore(column,dockContent);
-    column.appendChild(dock);
-    dock.appendChild(decoy);
-    decoy.appendChild(dockContent);
+    dockContent.parentElement.insertBefore(decoy,dockContent);
+    decoy.appendChild(column);
     decoy.appendChild(hint);
+    column.appendChild(dock);
+    dock.appendChild(dockContent);
     dockContent.classList.remove('pb-4');
     window.__dshStats.receive(window.demoPacket());
   });
   check(await page.evaluate(()=>{
     const host=document.querySelector('[data-dsh-stats]');
+    const card=document.querySelector('.chat-composer-input-surface');
     const column=document.querySelector('#acceptance-column');
     const decoy=document.querySelector('#acceptance-decoy');
     const edge=column.getBoundingClientRect().bottom-host.getBoundingClientRect().bottom;
     return getComputedStyle(column).paddingBottom==='2px'
       && getComputedStyle(decoy).paddingBottom==='10px'
+      && host.style.transform===''
+      && Math.abs(host.getBoundingClientRect().top-card.getBoundingClientRect().bottom-3)<1
       && Math.abs(edge-2)<1;
   }), 'current client column gutter collapses to 2px, page spacing untouched, row 2px above gutter edge');
   // Client 4.0.0 opens its model picker as a modal layer. While it is open the library
@@ -150,10 +153,11 @@ async (page) => {
   await page.waitForFunction(()=>!document.querySelector('[data-dsh-stats]'));
   check(await page.evaluate(()=>getComputedStyle(document.querySelector('#acceptance-column')).paddingBottom==='16px'),'draft restores the column gutter');
   await page.evaluate(()=>{
+    const decoy=document.querySelector('#acceptance-decoy');
     const column=document.querySelector('#acceptance-column');
     const dockContent=column.querySelector('[data-v4-composer-dock-content]');
-    column.parentElement.insertBefore(dockContent,column);
-    column.remove();
+    decoy.parentElement.insertBefore(dockContent,decoy);
+    decoy.remove();
     dockContent.classList.add('pb-4');
     document.querySelector('[data-session-id]').dataset.sessionId='demo';
     window.__dshStats.receive(window.demoPacket());
@@ -508,6 +512,112 @@ async (page) => {
     window.__dshStats.receive(window.demoPacket());
   });
   passed.push('multi-pane ZCode 4.0.0 gutter ownership','sticky-bottom scroller overscroll & trailing guard','non-negative alignment & stacked gutters');
+  // 0.4.8 ZCode 4.1.2 regression: pb-4 moved onto [data-v4-composer-dock] itself while outer
+  // desktop chrome (#content.pb-1) sits outside the conversation frame and session pane.
+  await page.evaluate(() => {
+    window.demoPacket = window.acceptanceBasePacket;
+    for (const m of document.querySelectorAll('main')) m.style.display = 'none';
+    const frame = document.createElement('div');
+    frame.id = 'acceptance-v412-regression';
+    frame.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;padding-bottom:4px;background:#f0f0f0;z-index:50';
+    frame.innerHTML = `
+      <section data-workspace-conversation-frame="true" style="flex:1;min-height:0;display:flex;border:0.5px solid #ccc;border-radius:12px;overflow:hidden;background:#fff">
+        ${[1, 2].map(i => `
+          <div id="r412-pane-${i}" data-session-pane-root="" data-session-id="${i === 1 ? 'demo' : 'second'}" style="flex:1;min-width:0;display:flex;flex-direction:column;height:100%">
+            <div id="r412-col-${i}" style="position:relative;display:flex;min-height:0;flex:1;flex-direction:column">
+              <div id="r412-scroll-${i}" style="min-height:0;flex:1;overflow-x:hidden;overflow-y:auto">
+                <div style="display:flex;min-height:100%;flex-direction:column">
+                  <div style="flex:1;min-height:1600px">Timeline ${i}</div>
+                  <div id="r412-dock-${i}" data-v4-composer-dock="true" class="pb-4" style="position:sticky;bottom:0;display:flex;width:100%;justify-content:center">
+                    <div data-v4-composer-dock-content="true" style="width:100%">
+                      <div class="chat-composer-input-surface" style="position:relative;width:100%">
+                        <form><div data-composer-layout="stacked" style="height:80px;border:1px solid #ccc;border-radius:16px"></div></form>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>`).join('')}
+      </section>`;
+    document.body.append(frame);
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => {
+    const frame = document.querySelector('#acceptance-v412-regression');
+    const d1 = document.querySelector('#r412-dock-1'), d2 = document.querySelector('#r412-dock-2');
+    const h1 = document.querySelector('#r412-pane-1 [data-dsh-stats]'), h2 = document.querySelector('#r412-pane-2 [data-dsh-stats]');
+    const c1 = document.querySelector('#r412-pane-1 .chat-composer-input-surface'), c2 = document.querySelector('#r412-pane-2 .chat-composer-input-surface');
+    return getComputedStyle(frame).paddingBottom === '4px'
+      && getComputedStyle(d1).paddingBottom === '2px'
+      && getComputedStyle(d2).paddingBottom === '2px'
+      && h1.style.transform === '' && h2.style.transform === ''
+      && Math.abs(h1.getBoundingClientRect().top - c1.getBoundingClientRect().bottom - 3) < 1
+      && Math.abs(h2.getBoundingClientRect().top - c2.getBoundingClientRect().bottom - 3) < 1
+      && Math.abs(d1.getBoundingClientRect().bottom - h1.getBoundingClientRect().bottom - 2) < 1
+      && Math.abs(d2.getBoundingClientRect().bottom - h2.getBoundingClientRect().bottom - 2) < 1;
+  }), 'ZCode 4.1.2 dock pb-4 clamps to 2px in split panes, outer frame keeps 4px, and row stays attached');
+  await page.evaluate(async () => {
+    const scr = document.querySelector('#r412-scroll-1');
+    const dock = document.querySelector('#r412-dock-1');
+    scr.scrollTop = 200;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    scr.scrollTop = scr.scrollHeight;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.acceptance412BaseScrollHeight = scr.scrollHeight;
+    dock.style.transform = 'translateY(-18px)';
+    window.__dshStats.receive(window.demoPacket());
+    dock.style.transform = '';
+    for (let i = 0; i < 3; i++) {
+      scr.scrollTop = scr.scrollHeight;
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
+  });
+  check(await page.evaluate(() => {
+    const scr = document.querySelector('#r412-scroll-1');
+    const dock = document.querySelector('#r412-dock-1');
+    const host = document.querySelector('#r412-pane-1 [data-dsh-stats]');
+    const card = document.querySelector('#r412-pane-1 .chat-composer-input-surface');
+    return getComputedStyle(dock).paddingBottom === '2px'
+      && host.style.transform === ''
+      && scr.scrollHeight === window.acceptance412BaseScrollHeight
+      && Math.abs(host.getBoundingClientRect().top - card.getBoundingClientRect().bottom - 3) < 1
+      && Math.abs(dock.getBoundingClientRect().bottom - host.getBoundingClientRect().bottom - 2) < 1;
+  }), 'ZCode 4.1.2 sticky dock keeps 2px gutter and zero scroll ratchet across scroll and overscroll');
+  await page.evaluate(() => {
+    document.querySelector('#r412-pane-2').dataset.sessionId = 'draft';
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => {
+    const d1 = document.querySelector('#r412-dock-1'), d2 = document.querySelector('#r412-dock-2');
+    return getComputedStyle(d1).paddingBottom === '2px'
+      && getComputedStyle(d2).paddingBottom === '16px'
+      && !document.querySelector('#r412-pane-2 [data-dsh-stats]');
+  }), 'ZCode 4.1.2 drafting one pane restores only its own dock pb-4 to 16px');
+  await page.evaluate(() => {
+    const dock = document.querySelector('#r412-dock-1');
+    const host = document.querySelector('#r412-pane-1 [data-dsh-stats]');
+    const extra = document.createElement('div');
+    extra.id = 'r412-trailing-content';
+    extra.style.height = '16px';
+    host.after(extra);
+    window.__dshStats.receive(window.demoPacket());
+  });
+  check(await page.evaluate(() => {
+    const dock = document.querySelector('#r412-dock-1');
+    const host = document.querySelector('#r412-pane-1 [data-dsh-stats]');
+    const card = document.querySelector('#r412-pane-1 .chat-composer-input-surface');
+    return getComputedStyle(dock).paddingBottom === '16px'
+      && host.style.transform === ''
+      && Math.abs(host.getBoundingClientRect().top - card.getBoundingClientRect().bottom - 3) < 1;
+  }), 'ZCode 4.1.2 trailing content after row inside dock restores 16px without detaching row');
+  await page.evaluate(() => {
+    delete window.acceptance412BaseScrollHeight;
+    document.querySelector('#acceptance-v412-regression').remove();
+    for (const m of document.querySelectorAll('main')) m.style.display = '';
+    window.__dshStats.receive(window.demoPacket());
+  });
+  passed.push('ZCode 4.1.2 dock pb-4 & pane-scoped gutter');
   await page.evaluate(()=>window.__dshStats.dispose());
   check(await page.locator('[data-dsh-stats]').count()===0,'dispose cleans all hosts');
   check(await page.evaluate(()=>!document.querySelector('[data-dsh-stats-layout]') && [...document.querySelectorAll('[data-v4-composer-dock-content]')].every(d=>getComputedStyle(d).paddingBottom==='16px')), 'dispose restores native dock styles');

@@ -113,6 +113,8 @@ Since **0.4.6**, decode speed resets on model or provider switches and keeps a b
 
 Since **0.4.7**, bottom-gutter clamping is tracked per pane so split panes and side-chat composers never unclamp one another, sticky-bottom docks with no trailing flow content inside their scroller anchor outer gutter measurement to the scroller's bottom edge across overscroll or sticky lag, `alignToBottom` clamps shifts to non-negative values and never shifts the row past its dock edge (preventing scroll-height expansion inside scrollable timelines) while clearing stale transforms when no gutter is active, and a `ResizeObserver` on each pane and composer anchor keeps alignment and narrow-mode layout up to date on non-window resizes. Update the extension and fully quit/reopen ZCode to load the fix.
 
+Since **0.4.8**, bottom-gutter detection starts from the stats row's own unshifted bottom edge (so ZCode 4.1.2's `pb-4` gutter placed directly on `[data-v4-composer-dock]` is compacted to 2px instead of being skipped), stays scoped inside the session pane (`[data-session-id]`) so outer desktop window-frame padding is never clamped, and caps `alignToBottom` to small rounding/border deltas (`<= 2px`) so the row never detaches downward from the composer card across uncompacted gaps. Update the extension and fully quit/reopen ZCode to load the fix.
+
 ## Troubleshooting
 
 - **Python error:** check `python3 --version` (macOS) or `py -3 --version` (Windows); Python 3.11+ is required. No pip packages are needed.
